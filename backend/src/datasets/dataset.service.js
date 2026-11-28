@@ -10,6 +10,7 @@ export async function registerDataset(metadata, repository, curate) {
       throw new Error('Invalid curation result.');
     }
   } catch {
+    console.warn(JSON.stringify({ event: 'curation_unavailable' }));
     result = {
       tags: [],
       summary: '',

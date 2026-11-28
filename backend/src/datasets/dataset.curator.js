@@ -9,7 +9,7 @@ function localCuration(description) {
 }
 
 async function openAICuration(description, { apiKey, model, timeoutMs, fetchImpl }) {
-  const response = await fetchImpl('https://api.openai.com/v1/responses', {
+  const options = {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
     signal: AbortSignal.timeout(timeoutMs),
@@ -29,8 +29,19 @@ async function openAICuration(description, { apiKey, model, timeoutMs, fetchImpl
         },
       } },
     }),
-  });
-  if (!response.ok) throw new Error('OpenAI request failed.');
+  };
+  let response;
+  try {
+    response = await fetchImpl('https://api.openai.com/v1/responses', options);
+  } catch (error) {
+    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw error;
+    throw new Error('OpenAI connection failed.', { cause: 'connection_failed' });
+  }
+  if (!response.ok) {
+    const error = new Error('OpenAI request failed.');
+    error.upstreamStatus = response.status;
+    throw error;
+  }
   const result = await response.json();
   const message = result.output?.find(item => item.type === 'message');
   const content = message?.content;
@@ -55,7 +66,15 @@ export function createDatasetCurator({
     if (!apiKey) return localCuration(description);
     try {
       return await openAICuration(description, { apiKey, model, timeoutMs, fetchImpl });
-    } catch {
+    } catch (error) {
+      let reason = 'invalid_response';
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') reason = 'timeout';
+      else if (Number.isInteger(error?.upstreamStatus)) reason = 'upstream_http_error';
+      else if (error?.cause === 'connection_failed') reason = 'connection_failed';
+      console.warn(JSON.stringify({
+        event: 'curation_fallback', model, reason,
+        upstreamStatus: error?.upstreamStatus, timeoutMs,
+      }));
       return {
         ...localCuration(description),
         warning: { code: 'curation_fallback', message: 'Dataset saved using local curation.' },

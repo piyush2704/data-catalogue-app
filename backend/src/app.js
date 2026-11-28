@@ -6,6 +6,21 @@ import { createDatasetCurator } from './datasets/dataset.curator.js';
 
 export function createApp({ repository = createDatasetRepository(), curate = createDatasetCurator() } = {}) {
   const app = express();
+  app.use((request, response, next) => {
+    const started = performance.now();
+    response.once('finish', () => {
+      // Use Express route templates so IDs and query strings stay out of logs.
+      const path = request.route?.path;
+      const route = path ? '/datasets' + (path === '/' ? '' : path) : 'unmatched';
+      const entry = JSON.stringify({
+        event: 'http_request', method: request.method, route,
+        status: response.statusCode, durationMs: Math.round(performance.now() - started),
+      });
+      if (response.statusCode >= 500) console.error(entry);
+      else console.info(entry);
+    });
+    next();
+  });
   app.use('/datasets', createDatasetRouter(repository, curate));
   app.use((error, _request, response, next) => {
     if (response.headersSent) return next(error);
