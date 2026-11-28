@@ -172,3 +172,32 @@ test('DELETE returns 500 when repository deletion fails', async (t) => {
     .expect(500, internalError);
   assert.equal(remove.mock.callCount(), 1);
 });
+
+test('request ID tracks a dataset creation through OpenAI fallback and logs', async (t) => {
+  const entries = [];
+  for (const level of ['info', 'warn']) {
+    t.mock.method(console, level, line => entries.push(JSON.parse(line)));
+  }
+  let upstreamId;
+  const curate = createDatasetCurator({ apiKey: 'test', fetchImpl: async (_, options) => {
+    upstreamId = options.headers['X-Client-Request-Id'];
+    return new Response(null, { status: 429 });
+  } });
+  const requestId = 'catalogue-test-01';
+  await request(createApp({ curate })).post('/datasets')
+    .set('X-Request-ID', requestId)
+    .send({ name: 'Trades', owner: 'Finance', description: 'Confirmed trades.' })
+    .expect(201).expect('X-Request-ID', requestId);
+  assert.equal(upstreamId, requestId);
+  assert.deepEqual(entries.map(entry => entry.event), ['curation_fallback', 'dataset_created', 'http_request']);
+  assert.ok(entries.every(entry => entry.requestId === requestId));
+  assert.equal(entries[0].upstreamStatus, 429);
+});
+
+test('missing or invalid request IDs receive distinct generated IDs on errors', async () => {
+  const client = request(createApp());
+  const first = await client.get('/unknown').expect(404);
+  const second = await client.post('/datasets').set('X-Request-ID', 'invalid value').send({}).expect(400);
+  for (const response of [first, second]) assert.match(response.headers['x-request-id'], /^[0-9a-f-]{36}$/);
+  assert.notEqual(first.headers['x-request-id'], second.headers['x-request-id']);
+});
