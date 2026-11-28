@@ -8,6 +8,12 @@ export function createDatasetRepository() {
       datasets.push(structuredClone(dataset));
       return dataset;
     },
+    remove(id) {
+      const index = datasets.findIndex(dataset => dataset.id === id);
+      if (index === -1) return false;
+      datasets.splice(index, 1);
+      return true;
+    },
     list() {
       return structuredClone(datasets);
     },

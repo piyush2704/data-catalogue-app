@@ -135,3 +135,40 @@ test('POST /datasets returns 500 when the repository write fails', async (t) => 
     .expect(500, internalError);
   assert.equal(create.mock.callCount(), 1);
 });
+
+test('DELETE removes the requested seed and preserves other records on repeated or unknown IDs', async () => {
+  const client = request(createApp());
+  await client.delete('/datasets/1').expect(200, { id: '1' });
+  const remaining = datasetFixtures.slice(1);
+  await client.get('/datasets').expect(200, remaining);
+
+  for (const id of ['1', 'unknown']) {
+    await client.delete('/datasets/' + id)
+      .expect(404, { code: 'dataset_not_found', message: 'Dataset not found.' });
+    await client.get('/datasets').expect(200, remaining);
+  }
+});
+
+test('DELETE supports newly created IDs', async () => {
+  const client = request(createApp({ curate: createDatasetCurator({ apiKey: '' }) }));
+  const { body } = await client.post('/datasets').send(trade).expect(201);
+  const { id } = body.dataset;
+  await client.delete('/datasets/' + id).expect(200, { id });
+  await client.get('/datasets').expect(200, datasetFixtures);
+});
+
+test('deleting every seed leaves an empty catalogue', async () => {
+  const client = request(createApp());
+  for (const { id } of datasetFixtures) {
+    await client.delete('/datasets/' + id).expect(200, { id });
+  }
+  await client.get('/datasets').expect(200, []);
+});
+
+test('DELETE returns 500 when repository deletion fails', async (t) => {
+  const remove = t.mock.fn(() => { throw new Error('Repository deletion failed'); });
+  await request(createApp({ repository: { remove } }))
+    .delete('/datasets/1')
+    .expect(500, internalError);
+  assert.equal(remove.mock.callCount(), 1);
+});
