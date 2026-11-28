@@ -17,5 +17,13 @@ export function createDatasetRouter(repository, curate) {
     response.status(201).json(result);
   });
 
+  router.delete('/:id', (request, response) => {
+    const { id } = request.params;
+    if (!repository.remove(id)) {
+      return response.status(404).json({ code: 'dataset_not_found', message: 'Dataset not found.' });
+    }
+    response.status(200).json({ id });
+  });
+
   return router;
 }
