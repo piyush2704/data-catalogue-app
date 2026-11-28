@@ -10,3 +10,9 @@ The process entry point starts the listener. The app factory constructs a fresh 
 | Delete | The route passes the string ID to `repository.remove`. Its boolean result distinguishes successful deletion from an absent ID. The repository preserves the relative order of the other records. [Routes](../../backend/src/datasets/dataset.routes.js) · [Repository](../../backend/src/datasets/dataset.repository.js) |
 
 Storage errors propagate to the app middleware because the repository write is outside the service’s curation recovery block. A failed write therefore cannot produce a successful-save warning. [Registration service](../../backend/src/datasets/dataset.service.js) · [Failure tests](../../backend/test/datasets.api.test.js)
+
+## Frontend state and interactions
+
+The app mounts one catalogue provider. It loads records on mount, cancels stale fetches on effect cleanup, and exposes the snapshot and actions through React Context. Components consume them through the feature hook. Successful creates append the server-returned record and successful deletes filter by ID using functional updates, preserving overlapping mutations. [App](../../frontend/src/App.jsx) · [CatalogueProvider](../../frontend/src/features/catalogue/context/CatalogueProvider.jsx) · [useCatalogue](../../frontend/src/features/catalogue/hooks/useCatalogue.js)
+
+The registration form owns its draft, pending flag, field errors, and save feedback. Each delete control owns its own dialog and pending/error state. A failed delete keeps the row. After keyboard deletion, focus moves to an available row action or the Add dataset button. [Form](../../frontend/src/features/catalogue/components/DatasetForm.jsx) · [List](../../frontend/src/features/catalogue/components/DatasetList.jsx)

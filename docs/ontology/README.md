@@ -1,6 +1,6 @@
 # Data Catalogue repository ontology
 
-The Express backend supports listing, registering, curating, and deleting datasets. Start with the page that answers your change question.
+The React catalogue page lists datasets and supports registration and confirmed deletion. Express owns validation, curation, and storage. Start with the page that answers your change question.
 
 | Question | Read |
 | --- | --- |
