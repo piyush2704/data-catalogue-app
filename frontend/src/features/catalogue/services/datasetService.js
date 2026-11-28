@@ -1,5 +1,11 @@
+function catalogueRequest(url, options = {}) {
+  const headers = new Headers(options.headers);
+  if (globalThis.crypto?.randomUUID) headers.set('X-Request-ID', crypto.randomUUID());
+  return fetch(url, { ...options, headers });
+}
+
 export async function listDatasets(signal) {
-  const response = await fetch('/datasets', { signal });
+  const response = await catalogueRequest('/datasets', { signal });
   if (!response.ok) throw new Error('Could not load datasets.');
   const datasets = await response.json();
   if (!Array.isArray(datasets)) throw new Error('Unexpected catalogue response.');
@@ -7,7 +13,7 @@ export async function listDatasets(signal) {
 }
 
 export async function createDataset(metadata) {
-  const response = await fetch('/datasets', {
+  const response = await catalogueRequest('/datasets', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(metadata),
@@ -22,6 +28,6 @@ export async function createDataset(metadata) {
 }
 
 export async function deleteDataset(id) {
-  const response = await fetch(`/datasets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  const response = await catalogueRequest(`/datasets/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!response.ok) throw new Error('Couldn’t delete the dataset.');
 }
