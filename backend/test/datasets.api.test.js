@@ -181,7 +181,9 @@ test('request ID tracks a dataset creation through OpenAI fallback and logs', as
   let upstreamId;
   const curate = createDatasetCurator({ apiKey: 'test', fetchImpl: async (_, options) => {
     upstreamId = options.headers['X-Client-Request-Id'];
-    return new Response(null, { status: 429 });
+    return Response.json({ error: { code: 'rate_limit_exceeded' } }, {
+      status: 429, headers: { 'Retry-After': '10' },
+    });
   } });
   const requestId = 'catalogue-test-01';
   await request(createApp({ curate })).post('/datasets')
@@ -192,6 +194,8 @@ test('request ID tracks a dataset creation through OpenAI fallback and logs', as
   assert.deepEqual(entries.map(entry => entry.event), ['curation_fallback', 'dataset_created', 'http_request']);
   assert.ok(entries.every(entry => entry.requestId === requestId));
   assert.equal(entries[0].upstreamStatus, 429);
+  assert.equal(entries[0].upstreamCode, 'rate_limit_exceeded');
+  assert.equal(entries[0].retryAfterSeconds, 10);
 });
 
 test('missing or invalid request IDs receive distinct generated IDs on errors', async () => {

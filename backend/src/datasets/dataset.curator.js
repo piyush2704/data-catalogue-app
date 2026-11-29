@@ -1,6 +1,12 @@
 import { allowedTags, normalizeTags, tagsFromDescription } from './dataset.curation-rules.js';
 
 const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
+const transportCodes = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENETUNREACH',
+  'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
 
 function localCuration(description) {
   const first = sentences.segment(description.trim())[Symbol.iterator]().next().value;
@@ -8,11 +14,11 @@ function localCuration(description) {
   return { tags: tagsFromDescription(description), summary: first.segment.trim() };
 }
 
-async function openAICuration(description, { apiKey, model, timeoutMs, fetchImpl, requestId }) {
+async function openAICuration(description, { apiKey, model, signal, fetchImpl, requestId }) {
   const options = {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(timeoutMs),
+    signal,
     body: JSON.stringify({
       model,
       store: false,
@@ -35,12 +41,23 @@ async function openAICuration(description, { apiKey, model, timeoutMs, fetchImpl
   try {
     response = await fetchImpl('https://api.openai.com/v1/responses', options);
   } catch (error) {
-    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw error;
-    throw new Error('OpenAI connection failed.', { cause: 'connection_failed' });
+    const failure = new Error('OpenAI request failed before receiving headers.', { cause: error });
+    failure.reason = 'connection_failed';
+    const cause = error?.cause ?? error;
+    failure.transportCode = [cause?.code, ...(cause?.errors ?? []).map(item => item?.code)]
+      .find(code => transportCodes.has(code));
+    throw failure;
   }
   if (!response.ok) {
     const error = new Error('OpenAI request failed.');
     error.upstreamStatus = response.status;
+    if (response.status === 429) {
+      const body = await response.json().catch(() => null);
+      const code = body?.error?.code;
+      if (typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code)) error.upstreamCode = code;
+      const delay = response.headers.get('retry-after');
+      if (delay && /^\d{1,9}$/.test(delay)) error.retryAfterSeconds = Number(delay);
+    }
     throw error;
   }
   const result = await response.json();
@@ -69,18 +86,27 @@ export function createDatasetCurator({
       console.info(JSON.stringify({ event: 'curation_completed', provider: 'local', requestId }));
       return result;
     }
+    const started = performance.now();
+    let signal;
     try {
-      const result = await openAICuration(description, { apiKey, model, timeoutMs, fetchImpl, requestId });
+      signal = AbortSignal.timeout(timeoutMs);
+      if (!/^[!-~]+$/.test(apiKey)) {
+        const error = new Error('API key contains whitespace or non-ASCII characters.');
+        error.reason = 'invalid_api_key_format';
+        throw error;
+      }
+      const result = await openAICuration(description, { apiKey, model, signal, fetchImpl, requestId });
       console.info(JSON.stringify({ event: 'curation_completed', provider: 'openai', model, requestId }));
       return result;
     } catch (error) {
-      let reason = 'invalid_response';
-      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') reason = 'timeout';
+      let reason = error?.reason ?? 'invalid_response';
+      if (signal?.aborted) reason = 'timeout';
       else if (Number.isInteger(error?.upstreamStatus)) reason = 'upstream_http_error';
-      else if (error?.cause === 'connection_failed') reason = 'connection_failed';
       console.warn(JSON.stringify({
         event: 'curation_fallback', requestId, model, reason,
-        upstreamStatus: error?.upstreamStatus, timeoutMs,
+        upstreamStatus: error?.upstreamStatus, upstreamCode: error?.upstreamCode,
+        retryAfterSeconds: error?.retryAfterSeconds, transportCode: error?.transportCode,
+        elapsedMs: Math.round(performance.now() - started), timeoutMs,
       }));
       return {
         ...localCuration(description),
