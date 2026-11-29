@@ -27,6 +27,35 @@ npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
 
 Open [the catalogue](http://127.0.0.1:5173) or inspect [the dataset API](http://127.0.0.1:3000/datasets). If ports are occupied, set `PORT` on the backend, point the frontend’s `API_ORIGIN` at that backend, and choose a free Vite port with `--port`. Stop each process with Ctrl+C.
 
+## Folder structure
+
+```text
+backend/
+  src/
+    server.js                  HTTP listener and startup errors
+    app.js                     Express wiring, request IDs and error middleware
+    datasets/                  Routes, validation, registration service, repository,
+                               seed fixtures, curator and shared tag rules
+  test/                        HTTP contract and curation tests
+frontend/
+  src/
+    main.jsx                   React entry point
+    App.jsx                    Application root
+    features/catalogue/
+      components/              Catalogue page, dataset list and registration form
+      context/                 Shared catalogue state and provider
+      hooks/                   Hook for consuming catalogue state
+      services/                HTTP client for listing, creating and deleting
+  vite.config.js               Development proxy and build configuration
+docs/
+  data-catalogue-fdd.md         Functional design and assessment criteria
+  implementation-plan.md       Implementation sequence
+  stories/                     Story scope and acceptance criteria
+  ontology/                    Source-backed guide to the codebase
+  images/                      Screenshots used in this walkthrough
+.agents/skills/                Repository-local AI development workflows
+```
+
 ## Reviewer walkthrough
 
 1. On a fresh start, check the three seeded records. Open **Add dataset** and try saving blank fields to see inline validation.
@@ -57,15 +86,56 @@ After confirming and reloading, the API returns three records. Trade Confirmatio
 
 </details>
 
-### HTTP contract
+## API design
 
-| API | Observable result |
-| --- | --- |
-| `GET /datasets` | `200` with an ordered array, including an empty array after deleting all records. |
-| `POST /datasets` | Accepts exactly three non-blank strings, `name`, `owner` and `description`. Returns `201` with `dataset` and an optional `warning`. Malformed JSON or invalid fields return `400`. |
-| `DELETE /datasets/:id` | `200` with the deleted ID. An unknown or previously deleted ID returns `404`. |
+The Express API listens on `http://127.0.0.1:3000` by default. Each dataset contains string fields `id`, `name`, `owner`, `description` and `summary`, plus a `tags` array of strings. Treat IDs as opaque strings. The seed records use short IDs and newly created records use UUIDs.
 
-The backend trims input and validates before curation or storage. Names and owners permit Unicode letters, numbers and selected punctuation. Plus and colon are allowed in descriptions only. Duplicate names are valid and each new record gets a UUID. Unexpected storage failures return a generic `500`. [Validation rules](backend/src/datasets/dataset.validation.js) · [API tests](backend/test/datasets.api.test.js)
+| Endpoint | Request | Success response |
+| --- | --- | --- |
+| `GET /datasets` | No body | `200` with an array in catalogue order. An empty catalogue returns `[]`. |
+| `POST /datasets` | JSON object containing exactly `name`, `owner` and `description` | `201` with a `dataset` object. A curation warning, when present, is a sibling of `dataset`. Duplicate names are accepted. |
+| `DELETE /datasets/:id` | Dataset ID in the path | `200` with the removed ID, for example `{"id":"1"}`. Repeating the delete returns `404`. |
+
+For example, this request creates a dataset and supplies an ID you can look up in the backend logs:
+
+```sh
+curl -i http://127.0.0.1:3000/datasets \
+  -H 'Content-Type: application/json' \
+  -H 'X-Request-ID: catalogue-demo-01' \
+  -d '{"name":"Trade Confirmations","owner":"Middle Office","description":"Daily export of confirmed trades."}'
+```
+
+Express echoes `X-Request-ID` on success and error responses. It generates a UUID when the header is missing or invalid. Valid IDs contain 1–128 ASCII letters, digits, dots, underscores or hyphens. The same ID appears as `requestId` in operation logs and travels to OpenAI as `X-Client-Request-Id`.
+
+### Validation and error codes
+
+All three input fields must be non-blank strings. The backend trims them before saving. Names and owners must contain at least one letter or number and allow Unicode letters, combining marks, numbers, spaces and these symbols: `& - _ . , ' ’ ( ) /`. Descriptions allow prose punctuation (including `+` and `:`), tabs and line breaks. Unsupported control characters cause a validation error. [Validation rules](backend/src/datasets/dataset.validation.js)
+
+| HTTP status | Response code | When it occurs |
+| --- | --- | --- |
+| `400` | `validation_error` | Malformed JSON, a body of the wrong shape, unexpected fields or invalid field values. Field-specific failures include a `field_errors` object. |
+| Parser-generated `4xx` | `invalid_request` | Express cannot read the request body, for example when a JSON payload exceeds the parser limit (`413`). |
+| `404` | `dataset_not_found` | The ID passed to DELETE is missing from the catalogue. |
+| `500` | `internal_error` | An unexpected server error occurs, including a failed repository read, write or deletion. |
+
+For example, submitting a blank owner with valid name and description returns HTTP `400`:
+
+```json
+{
+  "code": "validation_error",
+  "message": "Check the dataset details.",
+  "field_errors": { "owner": "Enter a non-blank dataset owner." }
+}
+```
+
+### Curation warnings on a successful save
+
+| HTTP status | `warning.code` | What the client receives |
+| --- | --- | --- |
+| `201` | `curation_fallback` | The live attempt failed. The dataset contains locally generated curation and the message “Dataset saved using local curation.” |
+| `201` | `curation_unavailable` | Curation could not produce a usable result. The dataset has `tags: []` and `summary: ""`, with the message “Dataset saved. Tags and summary are unavailable.” |
+
+If a create returns `201` with a warning, the record already exists. Retrying the POST creates another record. To diagnose the original attempt, use the response’s request ID to find its `curation_fallback` log. For example, `upstreamStatus: 429` is the provider’s HTTP status and `http_request.status: 201` is the catalogue’s response to the client. [Express routes](backend/src/datasets/dataset.routes.js) · [API tests](backend/test/datasets.api.test.js)
 
 ## Architecture decisions and trade-offs
 
@@ -134,4 +204,15 @@ Local Chrome checks against the clean frontend verified seeded data through the 
 - **Security.** Before exposing the service to multiple users, add authentication and authorisation for mutations, assess which metadata can be sent to a provider, manage secrets centrally and set rate and spending limits.
 - **Maintainability.** Keep provider rules and vocabulary independently testable. Run API tests, browser regression checks and the frontend build in CI.
 
-The [FDD](docs/data-catalogue-fdd.md) contains the original fixtures and assessment checklist. The [story index](docs/stories/README.md) maps review criteria to increments. Repository guidance and local skills cover feature definition, implementation, review and ontology maintenance. [Engineering rules](engineering.rules.md) · [Skills](.agents/skills)
+The [FDD](docs/data-catalogue-fdd.md) contains the original fixtures and assessment checklist. The [story index](docs/stories/README.md) maps review criteria to increments.
+
+## AI development skills
+
+The repository includes four skills for contributors using a coding agent. Invoke a skill by name in a task, for example `$review-change` with the branch or diff to review. Both agent instruction files point to the shared engineering rules. [AGENTS.md](AGENTS.md) · [CLAUDE.md](CLAUDE.md) · [Engineering rules](engineering.rules.md)
+
+| Skill | When to use it |
+| --- | --- |
+| [define-feature](.agents/skills/define-feature/SKILL.md) | Turn a requirement into a brief with scope, decisions, assumptions and observable acceptance criteria. |
+| [build-feature](.agents/skills/build-feature/SKILL.md) | Implement one agreed increment using repository patterns and verify it against its acceptance criteria. |
+| [review-change](.agents/skills/review-change/SKILL.md) | Review a diff or commit for correctness, security, reliability, unnecessary complexity and gaps in verification. |
+| [generate-repository-ontology](.agents/skills/generate-repository-ontology/SKILL.md) | Refresh the source-backed repository guide as components and dependencies change. |
