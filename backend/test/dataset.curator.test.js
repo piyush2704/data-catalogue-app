@@ -42,7 +42,8 @@ for (const [name, respond] of Object.entries({
   blank: () => generated({ tags: [], summary: ' ' }),
   invalidTags: () => generated({ tags: 'daily', summary: 'Daily trades.' }),
 })) {
-  test(`${name} falls back after one attempt`, async () => {
+  test(`${name} falls back after one attempt`, async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
     let calls = 0;
     const curate = createDatasetCurator({ apiKey: 'test', timeoutMs: 10, fetchImpl: (...args) => {
       calls++;
@@ -52,5 +53,22 @@ for (const [name, respond] of Object.entries({
       ...tradeResult, warning: { code: 'curation_fallback', message: 'Dataset saved using local curation.' },
     });
     assert.equal(calls, 1);
+    if (name === 'timeout') assert.equal(JSON.parse(warn.mock.calls[0].arguments[0]).reason, 'timeout');
   });
 }
+
+test('a fast DNS failure logs its safe code and elapsed time with a longer deadline', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const curate = createDatasetCurator({
+    apiKey: 'test', timeoutMs: 15000,
+    fetchImpl: async () => { throw new TypeError('private detail', { cause: { code: 'ENOTFOUND' } }); },
+  });
+  await curate(trade, 'dns-check');
+  const [line] = warn.mock.calls[0].arguments;
+  const entry = JSON.parse(line);
+  assert.equal(entry.reason, 'connection_failed');
+  assert.equal(entry.transportCode, 'ENOTFOUND');
+  assert.equal(entry.timeoutMs, 15000);
+  assert.ok(entry.elapsedMs >= 0 && entry.elapsedMs < entry.timeoutMs);
+  assert.ok(!line.includes('private detail'));
+});
